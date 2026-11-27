@@ -354,6 +354,8 @@
 
         .empty-state { text-align: center; padding: 10px 0 4px; color: var(--ink-soft); font-size: 14px; }
         .empty-state svg { width: 130px; display: block; margin: 0 auto 6px; }
+        .new-trip { width: 100%; margin-top: 12px; border-style: dashed; background: var(--paper); color: var(--ink-soft); font-size: 14px; }
+        .new-trip:active { background: var(--rose-l); }
         .hint { text-align: center; font-size: 12px; color: var(--ink-soft); margin: 10px 0 0; }
 
         /* ── 教學視窗 ── */
@@ -619,6 +621,7 @@
         </div>
         <div id="recordList" class="records"></div>
         <p class="hint">品名、備註、金額可以直接點來改；付款標籤點一下會切換。</p>
+        <button id="newTripBtn" class="btn new-trip"><i class="fa-solid fa-suitcase-rolling"></i> 清除全部，開始新旅程</button>
     </section>
 </div>
 
@@ -1281,6 +1284,7 @@ function normalizeDate(s) {
     // 舊資料相容：沒有 synced 欄位的舊紀錄視為已同步（避免一次重送造成試算表重複）
     let records = load('japan_travel_records', []).map(r => ({ source: '網頁', ...r, synced: r.synced ?? true }));
     let deletedIds = new Set(load('deleted_ids', []));
+let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的日期，之前的 LINE 紀錄不再載入
     let rate = parseFloat(localStorage.getItem('jpy_twd_rate')) || 0.21;
     let apiKey = localStorage.getItem('gemini_api_key') || '';
     let gasUrl = localStorage.getItem('gas_sheet_url') || '';
@@ -1810,6 +1814,7 @@ function normalizeDate(s) {
             const have = new Set(records.map(r => String(r.id)));
             const fresh = (data.records || [])
                 .filter(r => !have.has(String(r.id)) && !deletedIds.has(String(r.id)))
+            .filter(r => !tripStart || (r.rawDate || '') >= tripStart)
                 .map(r => ({ ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true }));
 
             if (fresh.length) {
@@ -1844,7 +1849,31 @@ function normalizeDate(s) {
         showToast('已複製！可以直接貼到試算表');
     });
 
-    // ───── 啟動 ─────
+    // ───── 開始新旅程 ─────
+$('newTripBtn').addEventListener('click', () => {
+    if (!records.length) {
+        showToast('明細已經是空的了');
+        return;
+    }
+    const unsynced = records.filter(r => !r.synced).length;
+    const msg = unsynced
+        ? `還有 ${unsynced} 筆沒同步到試算表，清除後就找不回來了。\n\n確定要清除全部 ${records.length} 筆，開始新旅程嗎？`
+        : `確定要清除全部 ${records.length} 筆，開始新旅程嗎？\n\n試算表裡的資料會保留，不會被刪除。`;
+    if (!confirm(msg)) return;
+
+    // 舊旅程的紀錄記成已處理，之後不會再從 LINE 載入回來
+    records.forEach(r => deletedIds.add(String(r.id)));
+    save('deleted_ids', [...deletedIds]);
+    tripStart = todayStr();
+    localStorage.setItem('trip_start', tripStart);
+
+    records = [];
+    filterCategorySelect.value = 'all';
+    saveAndRender();
+    showToast('已清空，祝下一趟旅程愉快 ✈️', 3000);
+});
+
+// ───── 啟動 ─────
     updateTwdPreview();
     renderRecords();
     loadLineRecords(true);
