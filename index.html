@@ -354,6 +354,51 @@
 
         .empty-state { text-align: center; padding: 10px 0 4px; color: var(--ink-soft); font-size: 14px; }
         .empty-state svg { width: 130px; display: block; margin: 0 auto 6px; }
+        /* ── 分帳 ── */
+        .split-box { border: var(--line); border-radius: 20px; background: var(--lav-l); padding: 12px 12px 14px; }
+        .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+        .pick {
+            border: 2px solid var(--ink);
+            border-radius: 999px;
+            background: var(--white);
+            color: var(--ink-soft);
+            padding: 2px 12px;
+            font-size: 14px;
+            line-height: 22px;
+        }
+        .pick.is-on { color: var(--ink); box-shadow: 2px 2px 0 var(--ink); }
+        .pick.payer.is-on { background: var(--sand); }
+        .pick.share.is-on { background: var(--sage); }
+        .pick.share.is-on::before { content: '✓ '; }
+        .seg { display: inline-flex; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; background: var(--white); }
+        .seg button { border: none; background: none; padding: 1px 12px; font-size: 13px; color: var(--ink-soft); }
+        .seg button + button { border-left: 2px solid var(--ink); }
+        .seg button.is-on { background: var(--sand); color: var(--ink); }
+        .amt-list { display: flex; flex-direction: column; gap: 6px; }
+        .amt-row { display: flex; align-items: center; gap: 8px; background: var(--white); border: 2px solid var(--ink); border-radius: 16px; padding: 4px 6px 4px 12px; }
+        .amt-row > span:first-child { flex: 1; font-size: 15px; }
+        .amt-row .yen { color: var(--ink-soft); }
+        .amt-in { width: 9.5em; border: 2px solid var(--ink); border-radius: 12px; background: var(--paper); padding: 4px 10px; text-align: right; font-size: 16px; outline: none; }
+        .amt-in:focus { background: var(--sand-l); }
+        .amt-in::placeholder { color: #B9B1A8; font-size: 13px; }
+        .split-hint { margin: 8px 0 0 6px; font-size: 13px; color: var(--ink-soft); min-height: 1em; }
+        .split-hint.warn { color: #B26A5C; }
+        .settle { background: var(--lav-l); }
+        .settle-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+        .settle-head .card-title { margin: 0; }
+        .settle-head .btn { font-size: 13px; padding: 3px 12px; border-radius: 999px; background: var(--white); }
+        .balances { display: flex; flex-direction: column; gap: 6px; }
+        .bal { display: flex; align-items: center; gap: 8px; background: var(--white); border: 2px solid var(--ink); border-radius: 16px; padding: 6px 10px; }
+        .bal b { font-weight: normal; font-size: 15px; min-width: 3em; }
+        .bal .soft { font-size: 12px; flex: 1; }
+        .transfers { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+        .xfer { display: flex; align-items: center; gap: 8px; border: var(--line); border-radius: 18px; background: var(--paper); padding: 8px 12px; }
+        .xfer .who { border: 2px solid var(--ink); border-radius: 999px; padding: 0 10px; background: var(--rose-l); font-size: 14px; }
+        .xfer .who.to { background: var(--sage-l); }
+        .xfer .arrow { color: var(--ink-soft); font-size: 13px; }
+        .xfer .amt { margin-left: auto; text-align: right; font-size: 17px; line-height: 1.2; }
+        .xfer .amt small { display: block; font-size: 11px; color: var(--ink-soft); }
+        .settle-empty { text-align: center; color: var(--ink-soft); font-size: 14px; padding: 6px 0; }
         .new-trip { width: 100%; margin-top: 12px; border-style: dashed; background: var(--paper); color: var(--ink-soft); font-size: 14px; }
         .new-trip:active { background: var(--rose-l); }
         .hint { text-align: center; font-size: 12px; color: var(--ink-soft); margin: 10px 0 0; }
@@ -493,6 +538,11 @@
                 <div class="field-label"><span>Google 試算表網址（/exec 結尾）</span><a href="#helpSheet" class="help-link link">設定教學</a></div>
                 <input type="text" id="gasUrlInput" placeholder="https://script.google.com/macros/s/.../exec" class="input">
             </label>
+            <label>
+                <div class="field-label">旅伴（分帳用，用逗號分隔）</div>
+                <input type="text" id="membersInput" placeholder="例如：小明, 小美, 阿傑" class="input">
+                <div class="soft" style="font-size:12px;margin:4px 0 0 6px">填兩人以上才會出現分帳；第一位是預設付款人，LINE 沒寫「@名字」的帳也算他付的。</div>
+            </label>
             <a href="#helpLine" class="help-link line-link"><i class="fa-brands fa-line"></i> 想用 LINE 記帳？看設定步驟</a>
             <div class="soft" style="font-size:12px">設定會自動存在這台裝置的瀏覽器裡。</div>
         </div>
@@ -553,6 +603,10 @@
                 </div>
             </div>
 
+            <div id="splitBox" class="split-box hidden">
+                <div id="formSplit"></div>
+            </div>
+
             <div class="row">
                 <div>
                     <label class="field-label" for="categorySelect">消費類別</label>
@@ -596,6 +650,16 @@
 
             <button id="addRecordBtn" class="btn btn-primary btn-lift"><i class="fa-solid fa-plus"></i> 記下這一筆</button>
         </div>
+    </section>
+
+    <!-- 分帳結算 -->
+    <section id="settleCard" class="card settle hidden">
+        <div class="settle-head">
+            <h2 class="card-title"><span class="dot" style="background:var(--lav)"></span>分帳結算</h2>
+            <button id="copySettleBtn" class="btn"><i class="fa-regular fa-copy"></i> 複製</button>
+        </div>
+        <div id="settleBalances" class="balances"></div>
+        <div id="settleTransfers" class="transfers"></div>
     </section>
 
     <!-- 明細 -->
@@ -648,6 +712,7 @@
  *  2. 網頁刪除：網頁送 {action:'delete', ids:[...]}
  *  3. 網頁載入：GET ?action=list&amp;source=LINE，讓網頁拿到 LINE 記的帳
  *  4. LINE 記帳：LINE 傳文字或收據照片，自動寫進試算表並回覆
+ *     分帳：訊息裡加「@名字」代表那個人付的錢，例如「拉麵 1280 @小美」
  *
  * 指令碼屬性（Apps Script →「專案設定」→「指令碼屬性」）：
  *  LINE_TOKEN        LINE Channel access token（要用 LINE 記帳才需要）
@@ -659,7 +724,7 @@
  *  TIMEZONE          記帳日期用的時區，預設 Asia/Tokyo
  */
 
-const HEADERS = ['日期', '時間', '類別', '免稅/退稅', '品名/店家', '日幣(JPY)', '台幣(TWD)', '備註', '付款方式', '來源', 'ID'];
+const HEADERS = ['日期', '時間', '類別', '免稅/退稅', '品名/店家', '日幣(JPY)', '台幣(TWD)', '備註', '付款方式', '付款人', '分攤對象', '來源', 'ID'];
 
 const CATEGORIES = {
   food: '餐飲美食', convenience: '便利商店', drugstore: '藥妝購物', shopping: '服飾精品',
@@ -793,6 +858,8 @@ function recordToCells(rec) {
     '台幣(TWD)': Number(rec.twd) || 0,
     '備註': rec.note || '',
     '付款方式': PAYMENTS[rec.payment] || '',
+    '付款人': rec.payer || '',
+    '分攤對象': Array.isArray(rec.splitWith) ? rec.splitWith.join('、') : (rec.splitWith || ''),
     '來源': rec.source || '網頁',
     'ID': rec.id ? "'" + rec.id : ''   // 前面加 ' 讓試算表當文字存，避免變成科學記號
   };
@@ -880,6 +947,8 @@ function listRecords(source) {
         twd: toInt(r['台幣(TWD)']),
         note: r['備註'],
         payment: keyOf(PAYMENTS, r['付款方式']) || '',
+        payer: r['付款人'] || '',
+        splitWith: String(r['分攤對象'] || '').split(/[、,，]/).map(function (s) { return s.trim(); }).filter(String),
         source: r['來源']
       };
     });
@@ -968,7 +1037,14 @@ function handleImage(ev) {
 /** 解析「拉麵 1280」「松本清 ¥5,400 現金 免稅」這類文字 */
 function parseExpenseText(text) {
   let rest = ' ' + String(text).replace(/\s+/g, ' ') + ' ';
-  const rec = { jpy: 0, item: '', category: '', payment: '', taxFree: false, note: '' };
+  const rec = { jpy: 0, item: '', category: '', payment: '', taxFree: false, note: '', payer: '' };
+
+  // 分帳：「@名字」代表這個人付的錢
+  const at = rest.match(/[@＠](\S+)/);
+  if (at) {
+    rec.payer = at[1];
+    rest = rest.replace(at[0], ' ');
+  }
 
   // 金額：取最大的數字（店名常有小數字，例如 7-11）
   const amountRe = /[¥￥]?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(?:円|日圓|日幣|日元|yen)?/gi;
@@ -1021,6 +1097,7 @@ function saveFromLine(rec, ev) {
     twd: Math.round(rec.jpy * c.rate),
     note: rec.note || '',
     payment: rec.payment || c.defaultPayment,
+    payer: rec.payer || '',
     source: 'LINE'
   };
   upsertRecords([full]);
@@ -1065,14 +1142,14 @@ function confirmText(r) {
   return '✅ 已記帳\n' +
     CATEGORY_ICONS[r.category] + ' ' + r.categoryName + '｜' + r.item + '\n' +
     '¥' + fmt(r.jpy) + '（≈ NT$' + fmt(r.twd) + '）\n' +
-    (r.payment === 'cash' ? '💵 現金' : '💳 信用卡') + (r.taxFree ? '｜免稅' : '') +
+    (r.payment === 'cash' ? '💵 現金' : '💳 信用卡') + (r.taxFree ? '｜免稅' : '') + (r.payer ? '｜👤 ' + r.payer + ' 付' : '') +
     (r.note ? '\n📝 ' + r.note : '') +
     '\n\n打錯了？傳「取消」刪除這筆';
 }
 
 function helpText() {
   return '📒 LINE 記帳用法\n\n' +
-    '✏️ 打字記帳\n・拉麵 1280\n・松本清 5400 現金 免稅\n（沒寫付款方式就算' + PAYMENTS[cfg().defaultPayment] + '）\n\n' +
+    '✏️ 打字記帳\n・拉麵 1280\n・松本清 5400 現金 免稅\n・燒肉 8600 @小美（小美付的，用來分帳）\n（沒寫付款方式就算' + PAYMENTS[cfg().defaultPayment] + '）\n\n' +
     '📷 傳收據照片\nAI 自動辨識金額、店家、類別、付款方式\n\n' +
     '📊 指令\n・今天：今日花費小計\n・取消：刪除最後一筆 LINE 紀錄';
 }
@@ -1207,12 +1284,24 @@ function normalizeDate(s) {
                 在 LINE 怎麼記帳<br>
                 ✏️ 打字：拉麵 1280、松本清 5400 現金 免稅<br>
                 📷 直接傳收據照片<br>
+                👥 分帳：加「@名字」表示誰付的，例如：燒肉 8600 @小美<br>
                 📊 傳「今天」看小計，傳「取消」刪最後一筆<br>
                 <span class="soft">沒寫付款方式時預設是信用卡；打開這個網頁會自動載入 LINE 的紀錄。</span>
             </div>
         </section>
 
         <button class="close-help btn btn-primary" style="margin-top:8px;font-size:16px">我知道了</button>
+    </div>
+</div>
+
+<div id="splitModal" class="modal hidden">
+    <div class="modal-box" style="max-width:380px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <h3 id="splitModalTitle" style="font-size:18px">分帳</h3>
+            <button id="closeSplitModal" class="icon-btn" title="關閉" aria-label="關閉" style="width:38px;height:38px"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="modalSplit"></div>
+        <button id="saveSplitBtn" class="btn btn-primary btn-lift" style="margin-top:16px;font-size:16px">儲存</button>
     </div>
 </div>
 
@@ -1288,6 +1377,9 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
     let rate = parseFloat(localStorage.getItem('jpy_twd_rate')) || 0.21;
     let apiKey = localStorage.getItem('gemini_api_key') || '';
     let gasUrl = localStorage.getItem('gas_sheet_url') || '';
+
+    // 分帳
+    let members = load('split_members', []);
     let payment = PAYMENTS[localStorage.getItem('last_payment')] ? localStorage.getItem('last_payment') : 'card';
 
     // ───── DOM ─────
@@ -1558,6 +1650,308 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         return JSON.parse(text.replace(/```json|```/g, '').trim());
     }
 
+    // ───── 分帳 ─────
+    const membersInput = $('membersInput');
+    membersInput.value = members.join(', ');
+
+    const splitOn = () => members.length >= 2;
+    const payerOf = r => r.payer || members[0] || '';
+    const shareOf = r => {
+        const s = (r.splitWith || []).filter(Boolean);
+        return s.length ? s : members.slice();
+    };
+    const orderByMembers = names => {
+        const extra = names.filter(n => !members.includes(n));
+        return [...members.filter(n => names.includes(n)), ...extra];
+    };
+    const parseYen = v => {
+        const s = String(v ?? '').replace(/[^\d]/g, '');
+        return s === '' ? null : parseInt(s, 10);
+    };
+
+    // 每個人實際要分攤的金額（照帳單分的話用填的金額；總額被改過就按比例調整）
+    function shareAmounts(r) {
+        const out = {};
+        if (r.splitAmounts && Object.keys(r.splitAmounts).length) {
+            const entries = Object.entries(r.splitAmounts);
+            const sum = entries.reduce((s, [, v]) => s + v, 0);
+            const k = sum > 0 && sum !== r.jpy ? r.jpy / sum : 1;
+            entries.forEach(([n, v]) => { if (v > 0) out[n] = v * k; });
+            return out;
+        }
+        const share = shareOf(r);
+        share.forEach(n => { out[n] = r.jpy / share.length; });
+        return out;
+    }
+
+    function splitLabel(r) {
+        const payer = payerOf(r);
+        if (r.splitAmounts && Object.keys(r.splitAmounts).length) {
+            return `${payer} 付・照帳單 ${Object.values(r.splitAmounts).filter(v => v > 0).length} 人`;
+        }
+        const share = shareOf(r);
+        let who;
+        if (share.length === 1 && share[0] === payer) who = '自己的';
+        else if (share.length === members.length && members.every(m => share.includes(m))) who = '大家分';
+        else who = orderByMembers(share).join('、') + ' 分';
+        return `${payer} 付・${who}`;
+    }
+
+    // 照帳單分：有填的照填的算，空白的人平分剩下的金額
+    function resolveCustom(total, names, amounts) {
+        const fixed = {};
+        const blanks = [];
+        names.forEach(n => {
+            const v = parseYen(amounts[n]);
+            if (v === null) blanks.push(n); else fixed[n] = v;
+        });
+        const used = Object.values(fixed).reduce((s, v) => s + v, 0);
+        const remain = total - used;
+        const result = { ...fixed };
+        let error = '';
+        if (remain < 0) {
+            error = `填的金額超過總額 ¥${fmt(-remain)}`;
+        } else if (blanks.length) {
+            const each = Math.floor(remain / blanks.length);
+            let extra = remain - each * blanks.length;
+            blanks.forEach(n => { result[n] = each + (extra-- > 0 ? 1 : 0); });
+        } else if (remain > 0) {
+            error = `還有 ¥${fmt(remain)} 沒分完（留一個人空白，就會平分剩下的）`;
+        }
+        return { result, remain, blanks, error, each: blanks.length ? Math.floor(Math.max(remain, 0) / blanks.length) : 0 };
+    }
+
+    // ── 分帳編輯器（新增表單和單筆修改共用） ──
+    function newSplitState(rec) {
+        if (!rec) {
+            const last = localStorage.getItem('last_payer');
+            return { payer: members.includes(last) ? last : (members[0] || ''), mode: 'equal', share: new Set(members), amounts: {} };
+        }
+        const custom = rec.splitAmounts && Object.keys(rec.splitAmounts).length;
+        const amounts = {};
+        if (custom) Object.entries(rec.splitAmounts).forEach(([n, v]) => { amounts[n] = String(v); });
+        return { payer: payerOf(rec), mode: custom ? 'custom' : 'equal', share: new Set(shareOf(rec)), amounts };
+    }
+
+    function editorNames(state) {
+        return orderByMembers([...new Set([...members, state.payer, ...state.share, ...Object.keys(state.amounts)].filter(Boolean))]);
+    }
+
+    function renderEditor(box, state, total) {
+        const names = editorNames(state);
+        const pick = (n, on, kind) => `<button type="button" class="pick ${kind} ${on ? 'is-on' : ''}" data-name="${esc(n)}" aria-pressed="${on}">${esc(n)}</button>`;
+        const body = state.mode === 'equal'
+            ? `<div class="chip-row">${names.map(n => pick(n, state.share.has(n), 'share')).join('')}</div>`
+            : `<div class="amt-list">${names.map(n => `
+                    <label class="amt-row">
+                        <span>${esc(n)}</span>
+                        <span class="yen">¥</span>
+                        <input type="text" inputmode="numeric" class="amt-in" data-name="${esc(n)}" value="${esc(state.amounts[n] ?? '')}">
+                    </label>`).join('')}
+               </div>`;
+        box.innerHTML = `
+            <div class="field-label">誰付的錢</div>
+            <div class="chip-row">${names.map(n => pick(n, n === state.payer, 'payer')).join('')}</div>
+            <div class="field-label" style="margin-top:12px">
+                <span>怎麼分</span>
+                <span class="seg" role="radiogroup" aria-label="分帳方式">
+                    <button type="button" data-mode="equal" class="${state.mode === 'equal' ? 'is-on' : ''}">平分</button>
+                    <button type="button" data-mode="custom" class="${state.mode === 'custom' ? 'is-on' : ''}">照帳單</button>
+                </span>
+            </div>
+            ${body}
+            <div class="split-hint"></div>`;
+        updateEditorHint(box, state, total);
+    }
+
+    function updateEditorHint(box, state, total) {
+        const hint = box.querySelector('.split-hint');
+        if (state.mode === 'equal') {
+            hint.className = 'split-hint';
+            hint.textContent = total > 0 && state.share.size ? `${state.share.size} 人平分，每人約 ¥${fmt(Math.round(total / state.share.size))}` : '';
+            return;
+        }
+        const names = editorNames(state);
+        const r = resolveCustom(total, names, state.amounts);
+        box.querySelectorAll('.amt-in').forEach(inp => {
+            inp.placeholder = r.blanks.includes(inp.dataset.name) && total > 0 && !r.error ? `平分剩下 ${fmt(r.result[inp.dataset.name])}` : '平分剩下的';
+        });
+        hint.className = 'split-hint' + (r.error && total > 0 ? ' warn' : '');
+        if (!total) hint.textContent = '先輸入總金額';
+        else if (r.error) hint.textContent = r.error;
+        else if (r.blanks.length) hint.textContent = `已填 ¥${fmt(total - r.remain)}，剩下 ¥${fmt(r.remain)} 由 ${r.blanks.length} 人平分`;
+        else hint.textContent = '剛好分完 ✓';
+    }
+
+    function bindEditor(box, getState, getTotal, onChange) {
+        box.addEventListener('click', e => {
+            const state = getState();
+            const modeBtn = e.target.closest('[data-mode]');
+            const b = e.target.closest('.pick');
+            if (modeBtn) {
+                state.mode = modeBtn.dataset.mode;
+            } else if (b && b.classList.contains('payer')) {
+                state.payer = b.dataset.name;
+                onChange?.('payer', state);
+            } else if (b) {
+                const name = b.dataset.name;
+                if (!state.share.has(name)) state.share.add(name);
+                else if (state.share.size > 1) state.share.delete(name);
+                else { showToast('至少要有一個人分攤'); return; }
+            } else {
+                return;
+            }
+            renderEditor(box, state, getTotal());
+        });
+        box.addEventListener('input', e => {
+            if (!e.target.classList.contains('amt-in')) return;
+            const state = getState();
+            state.amounts[e.target.dataset.name] = e.target.value;
+            updateEditorHint(box, state, getTotal());
+        });
+    }
+
+    // 把編輯器狀態轉成要存的欄位；有錯誤會回傳 error
+    function splitFields(state, total) {
+        if (state.mode === 'custom') {
+            const r = resolveCustom(total, editorNames(state), state.amounts);
+            if (r.error) return { error: r.error };
+            const splitAmounts = {};
+            Object.entries(r.result).forEach(([n, v]) => { if (v > 0) splitAmounts[n] = v; });
+            return { payer: state.payer, splitWith: orderByMembers(Object.keys(splitAmounts)), splitAmounts };
+        }
+        return { payer: state.payer, splitWith: orderByMembers([...state.share]), splitAmounts: null };
+    }
+
+    // ── 新增表單 ──
+    let formSplit = newSplitState();
+    const formSplitBox = $('formSplit');
+    const formTotal = () => parseInt(amountInput.value) || 0;
+
+    function renderSplitForm() {
+        $('splitBox').classList.toggle('hidden', !splitOn());
+        if (splitOn()) renderEditor(formSplitBox, formSplit, formTotal());
+    }
+    bindEditor(formSplitBox, () => formSplit, formTotal, (what, s) => {
+        if (what === 'payer') localStorage.setItem('last_payer', s.payer);
+    });
+    amountInput.addEventListener('input', () => { if (splitOn()) updateEditorHint(formSplitBox, formSplit, formTotal()); });
+    document.querySelectorAll('.quick-add').forEach(btn => btn.addEventListener('click', () => {
+        if (splitOn()) updateEditorHint(formSplitBox, formSplit, formTotal());
+    }));
+
+    membersInput.addEventListener('change', () => {
+        members = [...new Set(membersInput.value.split(/[,，、\s]+/).map(s => s.trim()).filter(Boolean))];
+        membersInput.value = members.join(', ');
+        save('split_members', members);
+        formSplit = newSplitState();
+        renderSplitForm();
+        renderRecords();
+        if (members.length === 1) showToast('再加一位旅伴才會開始分帳');
+    });
+
+    // ── 單筆紀錄修改 ──
+    let modalRec = null, modalSplit = null;
+    const splitModal = $('splitModal');
+    const modalSplitBox = $('modalSplit');
+    bindEditor(modalSplitBox, () => modalSplit, () => modalRec?.jpy || 0);
+
+    function openSplitModal(rec) {
+        modalRec = rec;
+        modalSplit = newSplitState(rec);
+        $('splitModalTitle').textContent = `${rec.item}・¥${fmt(rec.jpy)}`;
+        renderEditor(modalSplitBox, modalSplit, rec.jpy);
+        splitModal.classList.remove('hidden');
+    }
+    const closeSplitModal = () => { splitModal.classList.add('hidden'); modalRec = null; };
+    $('closeSplitModal').addEventListener('click', closeSplitModal);
+    splitModal.addEventListener('click', e => { if (e.target === splitModal) closeSplitModal(); });
+    $('saveSplitBtn').addEventListener('click', () => {
+        if (!modalRec) return;
+        const f = splitFields(modalSplit, modalRec.jpy);
+        if (f.error) { showToast(f.error, 3500); return; }
+        modalRec.payer = f.payer;
+        modalRec.splitWith = f.splitWith;
+        if (f.splitAmounts) modalRec.splitAmounts = f.splitAmounts; else delete modalRec.splitAmounts;
+        modalRec.synced = false;
+        closeSplitModal();
+        saveAndRender();
+        showToast('分帳已更新');
+    });
+
+    // 結算：算出每個人付了多少、該分攤多少，再用最少筆數互相轉帳
+    function computeSettlement() {
+        const paid = {}, owe = {};
+        const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
+        records.forEach(r => {
+            const payer = payerOf(r);
+            if (!payer || !r.jpy) return;
+            add(paid, payer, r.jpy);
+            Object.entries(shareAmounts(r)).forEach(([n, v]) => add(owe, n, v));
+        });
+        const names = orderByMembers([...new Set([...members, ...Object.keys(paid), ...Object.keys(owe)])]);
+        const balances = names.map(n => ({ name: n, paid: paid[n] || 0, owe: owe[n] || 0, net: (paid[n] || 0) - (owe[n] || 0) }));
+
+        const creditors = balances.filter(b => b.net > 0.5).map(b => ({ name: b.name, left: b.net })).sort((a, b) => b.left - a.left);
+        const debtors = balances.filter(b => b.net < -0.5).map(b => ({ name: b.name, left: -b.net })).sort((a, b) => b.left - a.left);
+        const transfers = [];
+        let i = 0, j = 0;
+        while (i < debtors.length && j < creditors.length) {
+            const amt = Math.min(debtors[i].left, creditors[j].left);
+            if (Math.round(amt) > 0) transfers.push({ from: debtors[i].name, to: creditors[j].name, jpy: Math.round(amt) });
+            debtors[i].left -= amt;
+            creditors[j].left -= amt;
+            if (debtors[i].left < 0.5) i++;
+            if (creditors[j].left < 0.5) j++;
+        }
+        return { balances, transfers };
+    }
+
+    function renderSettlement() {
+        $('settleCard').classList.toggle('hidden', !splitOn());
+        if (!splitOn()) return;
+        const { balances, transfers } = computeSettlement();
+        $('settleBalances').innerHTML = balances.map(b => {
+            const net = Math.round(b.net);
+            const tag = net > 0
+                ? `<span class="chip" style="--tone:var(--sage-l)">應收 ¥${fmt(net)}</span>`
+                : net < 0
+                    ? `<span class="chip" style="--tone:var(--rose-l)">應付 ¥${fmt(-net)}</span>`
+                    : '<span class="chip">剛好</span>';
+            return `<div class="bal"><b>${esc(b.name)}</b><span class="soft">付了 ¥${fmt(Math.round(b.paid))}・分攤 ¥${fmt(Math.round(b.owe))}</span>${tag}</div>`;
+        }).join('');
+        $('settleTransfers').innerHTML = transfers.length
+            ? '<div class="field-label" style="margin:4px 0 0 6px">這樣轉帳就結清了</div>' + transfers.map(x => `
+                <div class="xfer">
+                    <span class="who">${esc(x.from)}</span>
+                    <span class="arrow">給 →</span>
+                    <span class="who to">${esc(x.to)}</span>
+                    <span class="amt">¥${fmt(x.jpy)}<small>≈ NT$${fmt(Math.round(x.jpy * rate))}</small></span>
+                </div>`).join('')
+            : `<div class="settle-empty">${records.length ? '大家都扯平了 🎉' : '記帳後這裡會算出誰該給誰多少'}</div>`;
+    }
+
+    $('copySettleBtn').addEventListener('click', async () => {
+        const { balances, transfers } = computeSettlement();
+        const lines = ['【分帳結算】'];
+        balances.forEach(b => lines.push(`${b.name}：付了 ¥${fmt(Math.round(b.paid))}，分攤 ¥${fmt(Math.round(b.owe))}`));
+        lines.push('');
+        if (transfers.length) transfers.forEach(x => lines.push(`${x.from} → ${x.to}：¥${fmt(x.jpy)}（≈ NT$${fmt(Math.round(x.jpy * rate))}）`));
+        else lines.push('大家都扯平了');
+        await copyToClipboard(lines.join('\n'));
+        showToast('已複製結算，可以貼到 LINE 群組');
+    });
+
+    // 給試算表 / TSV 看的分攤文字
+    function splitText(r) {
+        if (r.splitAmounts && Object.keys(r.splitAmounts).length) {
+            return orderByMembers(Object.keys(r.splitAmounts)).map(n => `${n} ¥${fmt(r.splitAmounts[n])}`);
+        }
+        return orderByMembers(shareOf(r));
+    }
+
+    renderSplitForm();
+
     // ───── 新增紀錄 ─────
     $('addRecordBtn').addEventListener('click', () => {
         const jpy = parseInt(amountInput.value) || 0;
@@ -1565,6 +1959,13 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             showToast('請輸入日幣金額');
             amountInput.focus();
             return;
+        }
+
+        let split = {};
+        if (splitOn()) {
+            const f = splitFields(formSplit, jpy);
+            if (f.error) { showToast(f.error, 3500); return; }
+            split = { payer: f.payer, splitWith: f.splitWith, ...(f.splitAmounts ? { splitAmounts: f.splitAmounts } : {}) };
         }
 
         const now = new Date();
@@ -1585,7 +1986,8 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             twd: Math.round(jpy * rate),
             note: noteInput.value.trim(),
             source: '網頁',
-            synced: false
+            synced: false,
+            ...split
         });
         saveAndRender();
         showToast(`記好了：${PAYMENTS[payment].name} ¥${fmt(jpy)}`);
@@ -1595,7 +1997,9 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         setField(noteInput, clearNote, '');
         taxFreeCheckbox.checked = false;
         dateInput.value = todayStr();
+        formSplit = newSplitState();
         updateTwdPreview();
+        renderSplitForm();
     });
 
     function saveAndRender() {
@@ -1618,6 +2022,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
                     <span class="rec-date">${esc(rec.date)}</span>
                     <span class="chip" style="--tone:${cat.tone}"><i class="fa-solid ${cat.icon}"></i> ${cat.name}</span>
                     ${payChip}
+                    ${splitOn() ? `<button type="button" class="chip edit-split" style="--tone:var(--lav-l)" title="點一下修改分帳"><i class="fa-solid fa-user-group"></i> ${esc(splitLabel(rec))}</button>` : ''}
                     ${rec.taxFree ? '<span class="chip" style="--tone:var(--rose-l)">免稅</span>' : ''}
                     ${rec.source === 'LINE' ? '<span class="chip" style="--tone:var(--sage)"><i class="fa-brands fa-line"></i> LINE</span>' : ''}
                 </div>
@@ -1661,6 +2066,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         const badge = $('unsyncedCount');
         badge.textContent = unsynced;
         badge.classList.toggle('hidden', !unsynced);
+        renderSettlement();
     }
 
     const findRec = id => records.find(r => String(r.id) === String(id));
@@ -1675,6 +2081,8 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             rec.payment = rec.payment === 'card' ? 'cash' : 'card';
             rec.synced = false;
             saveAndRender();
+        } else if (e.target.closest('.edit-split')) {
+            openSplitModal(rec);
         } else if (e.target.closest('.sync-one')) {
             syncToGas([rec], e.target.closest('.sync-one'));
         } else if (e.target.closest('.del-one')) {
@@ -1772,6 +2180,8 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             note: r.note || '',
             payment: r.payment || '',
             paymentName: PAYMENTS[r.payment]?.name || '',
+            payer: splitOn() ? payerOf(r) : (r.payer || ''),
+            splitWith: splitOn() ? splitText(r) : (r.splitWith || []),
             source: r.source || '網頁'
         };
     }
@@ -1815,7 +2225,16 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             const fresh = (data.records || [])
                 .filter(r => !have.has(String(r.id)) && !deletedIds.has(String(r.id)))
             .filter(r => !tripStart || (r.rawDate || '') >= tripStart)
-                .map(r => ({ ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true }));
+                .map(r => {
+                    const rec = { ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true };
+                    const amts = {};
+                    (r.splitWith || []).forEach(s => {
+                        const m = String(s).match(/^(.+?)\s*[¥￥]\s*([\d,]+)$/);
+                        if (m) amts[m[1].trim()] = toInt(m[2]);
+                    });
+                    if (Object.keys(amts).length) { rec.splitAmounts = amts; rec.splitWith = Object.keys(amts); }
+                    return rec;
+                });
 
             if (fresh.length) {
                 records = [...fresh, ...records].sort((a, b) => (b.rawDate || '').localeCompare(a.rawDate || ''));
@@ -1842,9 +2261,10 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         const clean = v => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
         const rows = records.map(r => [
             r.date, r.time, r.categoryName || CATEGORIES[r.category]?.name, r.taxFree ? '是' : '否',
-            r.item, r.jpy, r.twd, r.note, PAYMENTS[r.payment]?.name || '', r.source || '網頁'
+            r.item, r.jpy, r.twd, r.note, PAYMENTS[r.payment]?.name || '',
+            splitOn() ? payerOf(r) : '', splitOn() ? splitText(r).join('、') : '', r.source || '網頁'
         ].map(clean).join('\t'));
-        const tsv = ['日期\t時間\t類別\t免稅\t品名/店家\t日幣(JPY)\t台幣(TWD)\t備註\t付款方式\t來源', ...rows].join('\n');
+        const tsv = ['日期\t時間\t類別\t免稅\t品名/店家\t日幣(JPY)\t台幣(TWD)\t備註\t付款方式\t付款人\t分攤對象\t來源', ...rows].join('\n');
         await copyToClipboard(tsv);
         showToast('已複製！可以直接貼到試算表');
     });
