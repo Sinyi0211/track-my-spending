@@ -735,7 +735,7 @@
  *  TIMEZONE          記帳日期用的時區，預設 Asia/Tokyo
  */
 
-const HEADERS = ['日期', '時間', '類別', '免稅/退稅', '品名/店家', '日幣(JPY)', '台幣(TWD)', '備註', '付款方式', '付款人', '分攤對象', '來源', 'ID'];
+const HEADERS = ['日期', '時間', '類別', '免稅/退稅', '品名/店家', '日幣(JPY)', '台幣(TWD)', '備註', '付款方式', '付款人', '分攤對象', '來源', '記錄時間', 'ID'];
 
 const CATEGORIES = {
   food: '餐飲美食', convenience: '便利商店', drugstore: '藥妝購物', shopping: '服飾精品',
@@ -868,7 +868,7 @@ function ensureHeaders(sheet) {
 }
 
 function recordToCells(rec) {
-  return {
+  const cells = {
     '日期': rec.date || '',
     '時間': rec.time || '',
     '類別': rec.categoryName || CATEGORIES[rec.category] || CATEGORIES.other,
@@ -883,6 +883,9 @@ function recordToCells(rec) {
     '來源': rec.source || '網頁',
     'ID': rec.id ? "'" + rec.id : ''   // 前面加 ' 讓試算表當文字存，避免變成科學記號
   };
+  // 記錄時間：真正記帳的時間（不是收據日期），用來判斷是不是「新旅程」之後記的。沒給就不覆蓋
+  if (rec.createdAt) cells['記錄時間'] = "'" + rec.createdAt;
+  return cells;
 }
 
 function idRowMap(sheet, headers) {
@@ -967,6 +970,7 @@ function listRecords(source) {
         twd: toInt(r['台幣(TWD)']),
         note: r['備註'],
         payment: keyOf(PAYMENTS, r['付款方式']) || '',
+        createdAt: r['記錄時間'] || '',
         payer: r['付款人'] || '',
         splitWith: String(r['分攤對象'] || '').split(/[、,，]/).map(function (s) { return s.trim(); }).filter(String),
         source: r['來源']
@@ -1137,6 +1141,7 @@ function saveFromLine(rec, ev) {
     note: rec.note || '',
     payment: rec.payment || c.defaultPayment,
     payer: rec.payer || '',
+    createdAt: when.toISOString(),
     source: 'LINE'
   };
   upsertRecords([full]);
@@ -1297,11 +1302,12 @@ function handleSplitCommand(t, ev) {
     setState(userId, null);   // 不是金額格式，當成一般訊息處理
   }
 
-  if (/^旅伴$/.test(t)) {
-    const ms = getMembers();
-    return ms.length ? '👥 目前旅伴：' + ms.join('、') + '\n\n要修改就傳：旅伴 小明 小美 阿傑' : '還沒設定旅伴，傳：旅伴 小明 小美 阿傑';
-  }
-  if ((m = t.match(/^旅伴[\s:：]+(.+)$/))) {
+  // 「旅伴」「旅伴名單」「設定旅伴 小明 小美」「旅伴：小明、小美」「旅伴小明 小美」都可以
+  if ((m = t.match(/^(?:設定|我的)?旅伴(?:名單|是|有)?[\s:：=]*(.*)$/))) {
+    if (!m[1].trim()) {
+      const cur = getMembers();
+      return cur.length ? '👥 目前旅伴：' + cur.join('、') + '\n\n要修改就傳：旅伴 小明 小美 阿傑' : '還沒設定旅伴，傳：旅伴 小明 小美 阿傑';
+    }
     const ms = setMembers(m[1].split(/[,，、\s]+/));
     if (ms.length &gt; 12) return '旅伴最多 12 位（LINE 按鈕的上限），請少一點再設定';
     return '👥 旅伴已設定：' + ms.join('、') + '\n\n再傳「我是 名字」讓我知道你是誰，付款人按鈕會把你排第一個。';
@@ -1503,7 +1509,7 @@ function settlementText() {
   const paid = {}, owe = {};
   readRows().forEach(function (r) {
     const jpy = toInt(r['日幣(JPY)']);
-    if (!jpy || (start &amp;&amp; normalizeDate(r['日期']) &lt; start)) return;
+    if (!jpy || !inCurrentTrip(r)) return;
     const payer = r['付款人'] || ms[0];
     paid[payer] = (paid[payer] || 0) + jpy;
     const sh = sharesFromText(r['分攤對象'], jpy, ms);
@@ -1530,6 +1536,16 @@ function settlementText() {
   }).join('\n');
   return '💰 分帳結算' + (start ? '（' + start + ' 起）' : '') + '\n\n' + summary + '\n\n' +
     (out.length ? '這樣轉帳就結清了：\n' + out.join('\n') : '大家都扯平了 🎉');
+}
+
+/** 是不是「開始新旅程」之後記的帳：有記錄時間就看記錄時間，舊資料才看收據日期 */
+function inCurrentTrip(r) {
+  const start = props().getProperty('TRIP_START') || '';
+  if (!start) return true;
+  const startAt = props().getProperty('TRIP_START_AT') || '';
+  if (startAt &amp;&amp; r['記錄時間']) return r['記錄時間'] &gt;= startAt;
+  if (r['記錄時間']) return r['記錄時間'].slice(0, 10) &gt;= start;
+  return normalizeDate(r['日期']) &gt;= start;
 }
 
 /** 「小明 ¥2,000、小美 ¥1,500」或「小明、小美」→ 每個人分攤的金額 */
@@ -1577,6 +1593,7 @@ function patchRecord(id, cells) {
 function saveWebSettings(body) {
   if (Array.isArray(body.members)) setMembers(body.members);
   if (body.tripStart) props().setProperty('TRIP_START', String(body.tripStart));
+  if (body.tripStartAt) props().setProperty('TRIP_START_AT', String(body.tripStartAt));
 }
 
 /* ───────────── Gemini ───────────── */
@@ -1794,7 +1811,14 @@ function normalizeDate(s) {
     // 舊資料相容：沒有 synced 欄位的舊紀錄視為已同步（避免一次重送造成試算表重複）
     let records = load('japan_travel_records', []).map(r => ({ source: '網頁', ...r, synced: r.synced ?? true }));
     let deletedIds = new Set(load('deleted_ids', []));
-let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的日期，之前的 LINE 紀錄不再載入
+let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的日期
+// 開始新旅程的時間點：用「什麼時候記的帳」判斷，不看收據日期（舊收據才不會被藏起來）
+let tripStartAt = localStorage.getItem('trip_start_at') || (tripStart ? new Date(tripStart + 'T00:00:00').toISOString() : '');
+const inCurrentTrip = r => {
+    if (!tripStart) return true;
+    if (r.createdAt) return r.createdAt >= tripStartAt;
+    return (r.rawDate || '') >= tripStart;
+};
     let rate = parseFloat(localStorage.getItem('jpy_twd_rate')) || 0.21;
     let apiKey = localStorage.getItem('gemini_api_key') || '';
     let gasUrl = localStorage.getItem('gas_sheet_url') || '';
@@ -2436,6 +2460,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
 
         records.unshift({
             id: Date.now(),
+            createdAt: new Date().toISOString(),
             date: new Date(rawDate + 'T00:00:00').toLocaleDateString('zh-TW'),
             rawDate,
             time: receiptTime || now.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -2646,13 +2671,14 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             paymentName: PAYMENTS[r.payment]?.name || '',
             payer: splitOn() ? payerOf(r) : (r.payer || ''),
             splitWith: splitOn() ? splitText(r) : (r.splitWith || []),
+            createdAt: r.createdAt || (typeof r.id === 'number' ? new Date(r.id).toISOString() : ''),
             source: r.source || '網頁'
         };
     }
 
     // 旅伴名單和新旅程日期也存到 Apps Script，LINE 分帳／結算會用到
     function gasSettings() {
-        return { members, ...(tripStart ? { tripStart } : {}) };
+        return { members, ...(tripStart ? { tripStart, tripStartAt } : {}) };
     }
     function pushSettings() {
         if (!gasUrl) return;
@@ -2703,6 +2729,8 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
                 renderSplitForm();
             }
 
+            const have = new Set(records.map(r => String(r.id)));
+
             const fromServer = r => {
                 const rec = { ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true };
                 const amts = {};
@@ -2715,9 +2743,10 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
                 return rec;
             };
 
-            const have = new Set(records.map(r => String(r.id)));
-            const list = (data.records || []).filter(r => !tripStart || (r.rawDate || '') >= tripStart);
-            const fresh = list
+            const all = data.records || [];
+            const list = all.filter(inCurrentTrip);
+            const skippedOld = all.filter(r => !inCurrentTrip(r) && !have.has(String(r.id)) && !deletedIds.has(String(r.id))).length;
+            let fresh = list
                 .filter(r => !have.has(String(r.id)) && !deletedIds.has(String(r.id)))
                 .map(fromServer);
 
@@ -2736,16 +2765,34 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
                 updated++;
             });
 
+            // 按按鈕時，被略過的舊紀錄讓使用者決定要不要載入（拒絕的就不再問）
+            if (!silent && skippedOld) {
+                const olds = all.filter(r => !inCurrentTrip(r) && !have.has(String(r.id)) && !deletedIds.has(String(r.id)));
+                const preview = olds.slice(0, 5).map(r => `${r.date} ${r.item} ¥${fmt(toInt(r.jpy))}`).join('\n')
+                    + (olds.length > 5 ? `\n…還有 ${olds.length - 5} 筆` : '');
+                const ok = await askConfirm({
+                    title: `有 ${olds.length} 筆 LINE 紀錄被略過`,
+                    message: `它們是「開始新旅程」之前記的，或是舊版程式記的帳：\n\n${preview}\n\n要載入到這趟旅程嗎？`,
+                    ok: '載入'
+                });
+                if (ok) fresh.push(...olds.map(fromServer));
+                else { olds.forEach(r => deletedIds.add(String(r.id))); save('deleted_ids', [...deletedIds]); }
+            }
+
             if (fresh.length || updated) {
                 records = [...fresh, ...records].sort((a, b) => (b.rawDate || '').localeCompare(a.rawDate || ''));
                 saveAndRender();
                 showToast([fresh.length && `載入了 ${fresh.length} 筆 LINE 紀錄`, updated && `更新了 ${updated} 筆分帳`].filter(Boolean).join('，'));
             } else if (!silent) {
-                showToast('LINE 沒有新的紀錄');
+                showToast(all.length
+                    ? `LINE 沒有新的紀錄（試算表共 ${all.length} 筆 LINE 紀錄）`
+                    : '試算表裡還沒有 LINE 記的帳。請在 LINE 傳一筆試試，有回「✅ 已記帳」才代表有寫進去', 5000);
             }
         } catch (err) {
             console.error(err);
-            if (!silent) showToast('載入失敗：請確認 Apps Script 已更新為新版程式', 4000);
+            if (!silent) showToast(err instanceof SyntaxError
+                ? '載入失敗：Apps Script 回傳的不是資料。請確認部署成「新版本」，而且存取權是「所有人」'
+                : '載入失敗：' + (err.message || '連不到 Apps Script'), 5000);
         } finally {
             if (!silent) setBusy(loadLineBtn, false);
         }
@@ -2785,7 +2832,9 @@ $('newTripBtn').addEventListener('click', async () => {
     records.forEach(r => deletedIds.add(String(r.id)));
     save('deleted_ids', [...deletedIds]);
     tripStart = todayStr();
+    tripStartAt = new Date().toISOString();
     localStorage.setItem('trip_start', tripStart);
+    localStorage.setItem('trip_start_at', tripStartAt);
     pushSettings();
 
     records = [];
