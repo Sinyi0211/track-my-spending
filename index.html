@@ -142,6 +142,7 @@
             -webkit-appearance: none;
         }
         .input:focus { background: var(--sand-l); }
+        .input.ai-filled { background: var(--lav-l); }
         .input::placeholder { color: #B9B1A8; }
         textarea.input { resize: none; }
         select.input {
@@ -454,6 +455,15 @@
         .flow .f3 { background: var(--blue-l); } .flow .f4 { background: var(--rose-l); }
         .flow svg { width: 26px; height: 26px; display: block; margin: 0 auto 2px; }
 
+        /* ── 確認視窗 ── */
+        .confirm-box { max-width: 340px; text-align: center; }
+        .confirm-box h3 { font-size: 19px; margin: 4px 0 8px; }
+        .confirm-box p { margin: 0 0 18px; color: var(--ink-soft); white-space: pre-line; font-size: 14px; }
+        .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .confirm-actions .btn { padding: 10px; }
+        #confirmYes { background: var(--clay); }
+        #confirmYes.danger { background: var(--rose); }
+
         /* ── 提示 ── */
         .toast {
             position: fixed;
@@ -713,6 +723,7 @@
  *  3. 網頁載入：GET ?action=list&amp;source=LINE，讓網頁拿到 LINE 記的帳
  *  4. LINE 記帳：LINE 傳文字或收據照片，自動寫進試算表並回覆
  *     分帳：訊息裡加「@名字」代表那個人付的錢，例如「拉麵 1280 @小美」
+ *     分帳模式：傳「分帳 開」，之後傳照片會用按鈕問誰付的、怎麼分；傳「結算」看誰該給誰
  *
  * 指令碼屬性（Apps Script →「專案設定」→「指令碼屬性」）：
  *  LINE_TOKEN        LINE Channel access token（要用 LINE 記帳才需要）
@@ -753,9 +764,13 @@ const AI_SCHEMA =
   '"items": "主要商品翻成繁體中文，用、分隔", ' +
   '"category": "food|convenience|drugstore|shopping|transport|ticket|hotel|other 擇一", ' +
   '"isTaxFree": true 或 false（有免稅 Tax Free 標示）, ' +
-  '"paymentMethod": "card|cash|unknown"}\n' +
-  '付款判斷：出現 クレジット、カード、VISA、JCB、Master 等為 card；出現 お預り、現金、お釣り 為 cash；看不出來填 unknown。';
-const RECEIPT_PROMPT = '你是日本旅遊收據辨識助手。分析這張收據，只回傳 JSON：\n' + AI_SCHEMA;
+  '"paymentMethod": "card|cash|unknown", ' +
+  '"date": "收據上的消費日期 YYYY-MM-DD", ' +
+  '"time": "收據上的時間 HH:mm，沒有就填空字串"}\n' +
+  '付款判斷：出現 クレジット、カード、VISA、JCB、Master 等為 card；出現 お預り、現金、お釣り 為 cash；看不出來填 unknown。\n' +
+  '日期判斷：「令和8年」是 2026 年（令和年＋2018）；「26/12/11」是 2026-12-11；找不到日期就填空字串，不要猜。';
+const RECEIPT_PROMPT = '你是日本旅遊收據辨識助手。分析這張收據，只回傳 JSON：\n' + AI_SCHEMA +
+  '\n同一個 JSON 裡再加上 "lineItems": [{"name": "品項（繁體中文）", "price": 該品項金額整數}]，依收據順序最多 20 項，看不出來給空陣列。';
 const TEXT_PROMPT = '你是旅遊記帳助手。使用者用一句話描述一筆在日本的消費，請整理成 JSON（金額單位為日圓）：\n' + AI_SCHEMA;
 
 
@@ -764,7 +779,7 @@ const TEXT_PROMPT = '你是旅遊記帳助手。使用者用一句話描述一�
 function doGet(e) {
   const p = (e &amp;&amp; e.parameter) || {};
   if (p.action === 'list') {
-    return json({ result: 'success', records: listRecords(p.source || '') });
+    return json({ result: 'success', records: listRecords(p.source || ''), members: getMembers() });
   }
   return json({ result: 'success', message: '記帳後端運作中' });
 }
@@ -782,9 +797,14 @@ function doPost(e) {
       body.events.forEach(handleLineEvent);
       return json({ result: 'success' });
     }
+    if (body.action === 'settings') {           // 網頁設定（旅伴、新旅程）
+      saveWebSettings(body);
+      return json({ result: 'success' });
+    }
     if (body.action === 'delete') {             // 網頁刪除
       return json({ result: 'success', deleted: deleteByIds(body.ids || []) });
     }
+    saveWebSettings(body);
     const records = body.records || [body];     // 網頁同步
     upsertRecords(records);
     return json({ result: 'success', count: records.length });
@@ -967,6 +987,16 @@ function handleLineEvent(ev) {
     reply(token, isAllowed(userId) ? helpText() : notAllowedText(userId));
     return;
   }
+  if (ev.type === 'postback') {                // 點了分帳按鈕
+    if (!isAllowed(userId)) { reply(token, notAllowedText(userId)); return; }
+    try {
+      const r = handlePostback(ev);
+      if (r) reply(token, r);
+    } catch (err) {
+      reply(token, '分帳失敗：' + ((err &amp;&amp; err.message) || err));
+    }
+    return;
+  }
   if (ev.type !== 'message') return;
   if (!isAllowed(userId)) {
     reply(token, notAllowedText(userId));
@@ -985,6 +1015,8 @@ function handleLineEvent(ev) {
 
 function handleText(text, ev) {
   const t = String(text || '').trim();
+  const splitReply = handleSplitCommand(t, ev);
+  if (splitReply) return splitReply;
   if (/^(說明|使用說明|help|\?|？)$/i.test(t)) return helpText();
   if (/^(今天|今日|小計)$/.test(t)) return todaySummary();
   if (/^(取消|撤銷|刪除上一筆)$/.test(t)) return undoLastLine();
@@ -1003,7 +1035,7 @@ function handleText(text, ev) {
   }
 
   if (!rec.jpy) return '找不到金額 🤔\n請這樣傳：「拉麵 1280」\n或「松本清 5400 現金 免稅」';
-  return confirmText(saveFromLine(rec, ev));
+  return withSplitPrompt(saveFromLine(rec, ev), ev, []);
 }
 
 function handleImage(ev) {
@@ -1024,14 +1056,20 @@ function handleImage(ev) {
   const jpy = toInt(ai.amount);
   if (!jpy) return '看不出收據總金額 🤔\n可以再拍清楚一點，或直接打字：「店名 金額」';
 
-  return confirmText(saveFromLine({
+  const lineItems = (Array.isArray(ai.lineItems) ? ai.lineItems : [])
+    .map(function (x) { return { name: String((x &amp;&amp; x.name) || '').slice(0, 30), price: toInt(x &amp;&amp; x.price) }; })
+    .filter(function (x) { return x.name &amp;&amp; x.price; });
+
+  return withSplitPrompt(saveFromLine({
     jpy: jpy,
     item: ai.storeName || '',
     category: CATEGORIES[ai.category] ? ai.category : 'other',
     payment: PAYMENTS[ai.paymentMethod] ? ai.paymentMethod : '',
     taxFree: ai.isTaxFree === true,
-    note: ai.items || ''
-  }, ev));
+    note: ai.items || '',
+    receiptDate: checkReceiptDate(ai.date),
+    receiptTime: /^\d{1,2}:\d{2}$/.test(String(ai.time || '').trim()) ? String(ai.time).trim() : ''
+  }, ev), ev, lineItems);
 }
 
 /** 解析「拉麵 1280」「松本清 ¥5,400 現金 免稅」這類文字 */
@@ -1087,8 +1125,9 @@ function saveFromLine(rec, ev) {
   const category = rec.category || 'other';
   const full = {
     id: 'line_' + (ev.webhookEventId || when.getTime()),
-    date: Utilities.formatDate(when, c.timeZone, 'yyyy/M/d'),
-    time: Utilities.formatDate(when, c.timeZone, 'HH:mm'),
+    // 照片有辨識出日期就用收據上的日期，否則用傳訊息的時間
+    date: rec.receiptDate ? rec.receiptDate.replace(/-0?/g, '/') : Utilities.formatDate(when, c.timeZone, 'yyyy/M/d'),
+    time: rec.receiptDate &amp;&amp; rec.receiptTime ? rec.receiptTime : Utilities.formatDate(when, c.timeZone, 'HH:mm'),
     category: category,
     categoryName: CATEGORIES[category],
     taxFree: !!rec.taxFree,
@@ -1102,6 +1141,21 @@ function saveFromLine(rec, ev) {
   };
   upsertRecords([full]);
   return full;
+}
+
+/** 檢查 AI 讀到的收據日期：格式正確、不是未來、也不超過一年前，才採用 */
+function checkReceiptDate(s) {
+  const m = String(s || '').match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+  if (!m) return '';
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+  const iso = y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+  const tz = cfg().timeZone;
+  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const tomorrow = Utilities.formatDate(new Date(Date.now() + 86400000), tz, 'yyyy-MM-dd');
+  const yearAgo = Utilities.formatDate(new Date(Date.now() - 366 * 86400000), tz, 'yyyy-MM-dd');
+  return iso &lt;= tomorrow &amp;&amp; iso &gt;= yearAgo ? iso : '';
 }
 
 function todaySummary() {
@@ -1142,6 +1196,7 @@ function confirmText(r) {
   return '✅ 已記帳\n' +
     CATEGORY_ICONS[r.category] + ' ' + r.categoryName + '｜' + r.item + '\n' +
     '¥' + fmt(r.jpy) + '（≈ NT$' + fmt(r.twd) + '）\n' +
+    '📅 ' + r.date + ' ' + r.time + '\n' +
     (r.payment === 'cash' ? '💵 現金' : '💳 信用卡') + (r.taxFree ? '｜免稅' : '') + (r.payer ? '｜👤 ' + r.payer + ' 付' : '') +
     (r.note ? '\n📝 ' + r.note : '') +
     '\n\n打錯了？傳「取消」刪除這筆';
@@ -1151,6 +1206,7 @@ function helpText() {
   return '📒 LINE 記帳用法\n\n' +
     '✏️ 打字記帳\n・拉麵 1280\n・松本清 5400 現金 免稅\n・燒肉 8600 @小美（小美付的，用來分帳）\n（沒寫付款方式就算' + PAYMENTS[cfg().defaultPayment] + '）\n\n' +
     '📷 傳收據照片\nAI 自動辨識金額、店家、類別、付款方式\n\n' +
+    '👥 分帳\n・旅伴 小明 小美 阿傑：設定旅伴\n・我是 小明：告訴我你是誰\n・分帳 開／分帳 關：開了之後，每次記帳都會用按鈕問誰付的、怎麼分\n・結算：看誰該給誰多少\n\n' +
     '📊 指令\n・今天：今日花費小計\n・取消：刪除最後一筆 LINE 紀錄';
 }
 
@@ -1163,13 +1219,17 @@ function isAllowed(userId) {
   return !!userId &amp;&amp; cfg().allowedUsers.indexOf(userId) !== -1;
 }
 
-function reply(token, text) {
+/** msg 可以是文字，或 { text, quick: [按鈕] } */
+function reply(token, msg) {
+  const text = typeof msg === 'string' ? msg : msg.text;
+  const message = { type: 'text', text: String(text).slice(0, 4900) };
+  if (msg &amp;&amp; msg.quick &amp;&amp; msg.quick.length) message.quickReply = { items: msg.quick.slice(0, 13) };
   UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
     method: 'post',
     contentType: 'application/json',
     muteHttpExceptions: true,
     headers: { Authorization: 'Bearer ' + cfg().lineToken },
-    payload: JSON.stringify({ replyToken: token, messages: [{ type: 'text', text: String(text).slice(0, 4900) }] })
+    payload: JSON.stringify({ replyToken: token, messages: [message] })
   });
 }
 
@@ -1187,6 +1247,337 @@ function showLoading(userId) {
   } catch (e) { /* 動畫失敗不影響記帳 */ }
 }
 
+
+/* ───────────── 分帳（LINE） ─────────────
+ * 流程：傳「分帳 開」→ 傳收據照片（或打字記帳）→ 點按鈕選誰付的 → 選怎麼分
+ * 旅伴名單：網頁設定會自動同步過來，也可以在 LINE 傳「旅伴 小明 小美 阿傑」
+ */
+
+function props() {
+  return PropertiesService.getScriptProperties();
+}
+
+function getMembers() {
+  return String(props().getProperty('SPLIT_MEMBERS') || '')
+    .split(/[,，、\s]+/).map(function (s) { return s.trim(); }).filter(String);
+}
+
+function setMembers(list) {
+  const clean = list.map(function (s) { return String(s).trim(); }).filter(String)
+    .filter(function (s, i, a) { return a.indexOf(s) === i; });
+  props().setProperty('SPLIT_MEMBERS', clean.join(','));
+  return clean;
+}
+
+function myName(userId) { return props().getProperty('ME_' + userId) || ''; }
+function splitModeOn(userId) { return props().getProperty('SPLITMODE_' + userId) === 'on'; }
+
+function getState(userId) {
+  try { return JSON.parse(props().getProperty('STATE_' + userId) || 'null'); } catch (e) { return null; }
+}
+function setState(userId, s) {
+  if (s) props().setProperty('STATE_' + userId, JSON.stringify(s));
+  else props().deleteProperty('STATE_' + userId);
+}
+
+/** 分帳相關的文字指令；不是的話回傳 null */
+function handleSplitCommand(t, ev) {
+  const userId = ev.source.userId;
+  let m;
+
+  // 正在等「照帳單」的金額
+  const state = getState(userId);
+  if (state &amp;&amp; state.step === 'bill') {
+    if (/^(略過|取消|不分了?)$/.test(t)) {
+      setState(userId, null);
+      return '好，「' + state.item + '」先不照帳單分（網頁上可以再改）';
+    }
+    const billReply = applyBillText(t, state, userId);
+    if (billReply) return billReply;
+    setState(userId, null);   // 不是金額格式，當成一般訊息處理
+  }
+
+  if (/^旅伴$/.test(t)) {
+    const ms = getMembers();
+    return ms.length ? '👥 目前旅伴：' + ms.join('、') + '\n\n要修改就傳：旅伴 小明 小美 阿傑' : '還沒設定旅伴，傳：旅伴 小明 小美 阿傑';
+  }
+  if ((m = t.match(/^旅伴[\s:：]+(.+)$/))) {
+    const ms = setMembers(m[1].split(/[,，、\s]+/));
+    if (ms.length &gt; 12) return '旅伴最多 12 位（LINE 按鈕的上限），請少一點再設定';
+    return '👥 旅伴已設定：' + ms.join('、') + '\n\n再傳「我是 名字」讓我知道你是誰，付款人按鈕會把你排第一個。';
+  }
+  if ((m = t.match(/^我是[\s:：]*(\S+)$/))) {
+    props().setProperty('ME_' + userId, m[1]);
+    const ok = getMembers().indexOf(m[1]) !== -1;
+    return '👋 好的，' + m[1] + '！' + (ok ? '' : '\n（' + m[1] + ' 還不在旅伴名單裡，記得用「旅伴 …」加進去）');
+  }
+  if ((m = t.match(/^分帳(?:模式)?\s*(開|關|on|off)?$/i))) {
+    const want = m[1] ? /^(開|on)$/i.test(m[1]) : !splitModeOn(userId);
+    if (want &amp;&amp; getMembers().length &lt; 2) {
+      return '要先設定兩位以上的旅伴，例如傳：\n旅伴 小明 小美 阿傑\n（或在網頁設定填好，同步一次就會帶過來）';
+    }
+    props().setProperty('SPLITMODE_' + userId, want ? 'on' : 'off');
+    if (!want) setState(userId, null);
+    return want
+      ? '👥 分帳模式：開\n\n之後傳收據照片或打字記帳，記好後我會問：\n1. 誰付的錢\n2. 怎麼分（平分／選人／照帳單）\n\n傳「分帳 關」就關掉。'
+      : '分帳模式：關\n之後記帳不會再問誰付的。';
+  }
+  if (/^結算$/.test(t)) return settlementText();
+  return null;
+}
+
+/** 記好帳後，分帳模式開著就接著問誰付的 */
+function withSplitPrompt(rec, ev, lineItems) {
+  const userId = ev.source.userId;
+  const text = confirmText(rec);
+  if (!splitModeOn(userId) || getMembers().length &lt; 2) return text;
+
+  setState(userId, { id: rec.id, jpy: rec.jpy, item: rec.item, items: (lineItems || []).slice(0, 20), step: 'payer' });
+  if (rec.payer) {   // 打字時已經用 @名字 指定付款人
+    return { text: text + '\n\n' + howToSplitText(rec.payer, rec.jpy), quick: splitWayButtons(rec.id, rec.payer) };
+  }
+  return { text: text + '\n\n👥 誰付的錢？', quick: payerButtons(rec.id, userId) };
+}
+
+function pb(label, data, displayText) {
+  return { type: 'action', action: { type: 'postback', label: String(label).slice(0, 20), data: data, displayText: displayText || label } };
+}
+
+function payerButtons(id, userId) {
+  const me = myName(userId);
+  const ms = getMembers();
+  const ordered = me &amp;&amp; ms.indexOf(me) !== -1 ? [me].concat(ms.filter(function (n) { return n !== me; })) : ms;
+  return ordered.slice(0, 12)
+    .map(function (n) { return pb(n === me ? n + '（我）' : n, 'sp|' + id + '|payer|' + n, n + ' 付的'); })
+    .concat([pb('先不分帳', 'sp|' + id + '|skip')]);
+}
+
+function howToSplitText(payer, jpy) {
+  return '👤 ' + payer + ' 付 ¥' + fmt(jpy) + '\n怎麼分？';
+}
+
+function splitWayButtons(id, payer) {
+  return [
+    pb('大家平分', 'sp|' + id + '|all'),
+    pb(payer + ' 自己的', 'sp|' + id + '|self'),
+    pb('選人平分', 'sp|' + id + '|pick'),
+    pb('照帳單分', 'sp|' + id + '|bill'),
+    pb('先不分帳', 'sp|' + id + '|skip')
+  ];
+}
+
+/** 點按鈕（postback）後的處理 */
+function handlePostback(ev) {
+  const userId = ev.source.userId;
+  const p = String((ev.postback &amp;&amp; ev.postback.data) || '').split('|');
+  if (p[0] !== 'sp') return null;
+  const id = p[1], action = p[2], arg = p.slice(3).join('|');
+
+  const row = findRow(id);
+  if (!row) { setState(userId, null); return '找不到這筆紀錄，可能已經刪除了'; }
+  const jpy = toInt(row['日幣(JPY)']);
+  const item = row['品名/店家'];
+  const members = getMembers();
+  const st = getState(userId);
+  const same = st &amp;&amp; st.id === id ? st : { id: id, jpy: jpy, item: item, items: [] };
+  const payer = row['付款人'] || myName(userId) || members[0];
+
+  switch (action) {
+    case 'skip':
+      setState(userId, null);
+      return '好，「' + item + '」先不分帳（網頁上可以再改）';
+
+    case 'payer':
+      patchRecord(id, { '付款人': arg });
+      setState(userId, Object.assign(same, { step: 'way' }));
+      return { text: howToSplitText(arg, jpy), quick: splitWayButtons(id, arg) };
+
+    case 'all':
+      return finishSplit(userId, id, payer, item, jpy, sharesEqual(jpy, members), members.join('、'));
+
+    case 'self':
+      return finishSplit(userId, id, payer, item, jpy, sharesEqual(jpy, [payer]), payer);
+
+    case 'pick':
+      setState(userId, Object.assign(same, { step: 'pick', sel: [] }));
+      return pickPrompt(id, [], jpy);
+
+    case 'toggle': {
+      const sel = (same.sel || []).slice();
+      const i = sel.indexOf(arg);
+      if (i === -1) sel.push(arg); else sel.splice(i, 1);
+      setState(userId, Object.assign(same, { step: 'pick', sel: sel }));
+      return pickPrompt(id, sel, jpy);
+    }
+
+    case 'pickdone': {
+      const sel = members.filter(function (n) { return (same.sel || []).indexOf(n) !== -1; });
+      if (!sel.length) return pickPrompt(id, [], jpy, '至少要選一個人喔');
+      return finishSplit(userId, id, payer, item, jpy, sharesEqual(jpy, sel), sel.join('、'));
+    }
+
+    case 'bill':
+      setState(userId, Object.assign(same, { step: 'bill', jpy: jpy, item: item }));
+      return billPrompt(same, jpy);
+  }
+  return null;
+}
+
+function pickPrompt(id, sel, jpy, warn) {
+  const ms = getMembers();
+  const text = (warn ? '⚠️ ' + warn + '\n' : '') +
+    '點要分攤的人（可以複選），選好按「完成」\n目前：' +
+    (sel.length ? sel.join('、') + '（每人約 ¥' + fmt(Math.round(jpy / sel.length)) + '）' : '還沒選');
+  const quick = ms.slice(0, 12).map(function (n) {
+    const on = sel.indexOf(n) !== -1;
+    return pb((on ? '✓ ' : '') + n, 'sp|' + id + '|toggle|' + n, (on ? '取消 ' : '選 ') + n);
+  }).concat([pb('✅ 完成', 'sp|' + id + '|pickdone', '完成')]);
+  return { text: text, quick: quick };
+}
+
+function billPrompt(state, jpy) {
+  const items = state.items || [];
+  const list = items.length
+    ? '\n\n收據明細：\n' + items.map(function (x, i) { return (i + 1) + '. ' + x.name + ' ¥' + fmt(x.price); }).join('\n')
+    : '';
+  const ms = getMembers();
+  const ex = ms.slice(0, 2).map(function (n, i) { return n + ' ' + (i ? 1500 : 2000); }).join(' ');
+  return '🧾 照帳單分 ¥' + fmt(jpy) + list +
+    '\n\n請回覆每個人的金額，例如：\n' + ex +
+    '\n\n・沒寫到的人平分剩下的（稅、服務費、共享的菜）\n・不用分的人寫 0\n・傳「略過」就先不分';
+}
+
+/** 解析「小明 2000 小美 1500」；不是這種格式就回傳 null */
+function applyBillText(text, state, userId) {
+  const ms = getMembers();
+  const fixed = {};
+  ms.forEach(function (n) {
+    const re = new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&amp;') + '\\s*[:：=]?\\s*[¥￥]?\\s*(\\d[\\d,]*)');
+    const m = text.match(re);
+    if (m) fixed[n] = toInt(m[1]);
+  });
+  if (!Object.keys(fixed).length) return null;
+
+  const jpy = state.jpy;
+  const blanks = ms.filter(function (n) { return !(n in fixed); });
+  const used = Object.keys(fixed).reduce(function (s, n) { return s + fixed[n]; }, 0);
+  const remain = jpy - used;
+  if (remain &lt; 0) return '⚠️ 填的金額超過總額 ¥' + fmt(-remain) + '，請再傳一次（或傳「略過」）';
+  if (!blanks.length &amp;&amp; remain &gt; 0) return '⚠️ 還有 ¥' + fmt(remain) + ' 沒分完，請再傳一次\n（留一個人不寫，他就會分到剩下的）';
+
+  const shares = Object.assign({}, fixed);
+  if (blanks.length) {
+    const each = Math.floor(remain / blanks.length);
+    let extra = remain - each * blanks.length;
+    blanks.forEach(function (n) { shares[n] = each + (extra-- &gt; 0 ? 1 : 0); });
+  }
+  const text2 = ms.filter(function (n) { return shares[n] &gt; 0; })
+    .map(function (n) { return n + ' ¥' + fmt(shares[n]); }).join('、');
+  const row = findRow(state.id);
+  if (!row) { setState(userId, null); return '找不到這筆紀錄，可能已經刪除了'; }
+  const payer = row['付款人'] || myName(userId) || ms[0];
+  return finishSplit(userId, state.id, payer, state.item, jpy, shares, text2);
+}
+
+function sharesEqual(jpy, names) {
+  const out = {};
+  const each = Math.floor(jpy / names.length);
+  let extra = jpy - each * names.length;
+  names.forEach(function (n) { out[n] = each + (extra-- &gt; 0 ? 1 : 0); });
+  return out;
+}
+
+function finishSplit(userId, id, payer, item, jpy, shares, splitText) {
+  patchRecord(id, { '付款人': payer, '分攤對象': splitText });
+  setState(userId, null);
+  const lines = Object.keys(shares).filter(function (n) { return shares[n] &gt; 0; })
+    .map(function (n) { return '・' + n + ' ¥' + fmt(shares[n]) + (n === payer ? '（付款人）' : ''); });
+  return '✅ 分好了｜' + item + ' ¥' + fmt(jpy) + '\n👤 ' + payer + ' 付\n' + lines.join('\n') + '\n\n傳「結算」看誰該給誰多少';
+}
+
+/** 從試算表算整趟的結算（只算網頁「開始新旅程」之後的紀錄） */
+function settlementText() {
+  const ms = getMembers();
+  if (ms.length &lt; 2) return '要先設定旅伴才能結算，例如傳：旅伴 小明 小美 阿傑';
+  const start = props().getProperty('TRIP_START') || '';
+  const paid = {}, owe = {};
+  readRows().forEach(function (r) {
+    const jpy = toInt(r['日幣(JPY)']);
+    if (!jpy || (start &amp;&amp; normalizeDate(r['日期']) &lt; start)) return;
+    const payer = r['付款人'] || ms[0];
+    paid[payer] = (paid[payer] || 0) + jpy;
+    const sh = sharesFromText(r['分攤對象'], jpy, ms);
+    Object.keys(sh).forEach(function (n) { owe[n] = (owe[n] || 0) + sh[n]; });
+  });
+
+  const names = ms.concat(Object.keys(paid).concat(Object.keys(owe)).filter(function (n, i, a) {
+    return ms.indexOf(n) === -1 &amp;&amp; a.indexOf(n) === i;
+  }));
+  const bal = names.map(function (n) { return { name: n, net: (paid[n] || 0) - (owe[n] || 0) }; });
+  const cred = bal.filter(function (b) { return b.net &gt; 0.5; }).map(function (b) { return { name: b.name, left: b.net }; }).sort(function (a, b) { return b.left - a.left; });
+  const debt = bal.filter(function (b) { return b.net &lt; -0.5; }).map(function (b) { return { name: b.name, left: -b.net }; }).sort(function (a, b) { return b.left - a.left; });
+  const out = [];
+  let i = 0, j = 0;
+  while (i &lt; debt.length &amp;&amp; j &lt; cred.length) {
+    const amt = Math.min(debt[i].left, cred[j].left);
+    if (Math.round(amt) &gt; 0) out.push(debt[i].name + ' → ' + cred[j].name + '：¥' + fmt(amt) + '（≈ NT$' + fmt(amt * cfg().rate) + '）');
+    debt[i].left -= amt; cred[j].left -= amt;
+    if (debt[i].left &lt; 0.5) i++;
+    if (cred[j].left &lt; 0.5) j++;
+  }
+  const summary = names.map(function (n) {
+    return n + '：付了 ¥' + fmt(paid[n] || 0) + '，分攤 ¥' + fmt(owe[n] || 0);
+  }).join('\n');
+  return '💰 分帳結算' + (start ? '（' + start + ' 起）' : '') + '\n\n' + summary + '\n\n' +
+    (out.length ? '這樣轉帳就結清了：\n' + out.join('\n') : '大家都扯平了 🎉');
+}
+
+/** 「小明 ¥2,000、小美 ¥1,500」或「小明、小美」→ 每個人分攤的金額 */
+function sharesFromText(text, jpy, ms) {
+  const parts = String(text || '').split(/[、,，]/).map(function (s) { return s.trim(); }).filter(String);
+  const amts = {};
+  let sum = 0;
+  parts.forEach(function (p) {
+    const m = p.match(/^(.+?)\s*[¥￥]\s*([\d,]+)$/);
+    if (m) { amts[m[1].trim()] = toInt(m[2]); sum += toInt(m[2]); }
+  });
+  if (sum &gt; 0) {
+    Object.keys(amts).forEach(function (n) { amts[n] = amts[n] * jpy / sum; });
+    return amts;
+  }
+  const names = parts.length ? parts : ms;
+  const out = {};
+  names.forEach(function (n) { out[n] = jpy / names.length; });
+  return out;
+}
+
+function findRow(id) {
+  return readRows().filter(function (r) { return r['ID'] === String(id); })[0] || null;
+}
+
+/** 只改某一筆的幾個欄位 */
+function patchRecord(id, cells) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sheet = getSheet();
+    const headers = ensureHeaders(sheet);
+    const row = idRowMap(sheet, headers)[String(id)];
+    if (!row) throw new Error('找不到這筆紀錄');
+    Object.keys(cells).forEach(function (h) {
+      const col = headers.indexOf(h);
+      if (col !== -1) sheet.getRange(row, col + 1).setValue(cells[h]);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 網頁送來的設定（旅伴名單、開始新旅程的日期） */
+function saveWebSettings(body) {
+  if (Array.isArray(body.members)) setMembers(body.members);
+  if (body.tripStart) props().setProperty('TRIP_START', String(body.tripStart));
+}
 
 /* ───────────── Gemini ───────────── */
 
@@ -1285,6 +1676,8 @@ function normalizeDate(s) {
                 ✏️ 打字：拉麵 1280、松本清 5400 現金 免稅<br>
                 📷 直接傳收據照片<br>
                 👥 分帳：加「@名字」表示誰付的，例如：燒肉 8600 @小美<br>
+                📷 分帳模式：傳「分帳 開」，之後傳照片會用按鈕問誰付的、怎麼分（平分／選人／照帳單）<br>
+                🙋 傳「我是 小明」，付款人按鈕會把你排第一個；傳「結算」看誰該給誰<br>
                 📊 傳「今天」看小計，傳「取消」刪最後一筆<br>
                 <span class="soft">沒寫付款方式時預設是信用卡；打開這個網頁會自動載入 LINE 的紀錄。</span>
             </div>
@@ -1302,6 +1695,17 @@ function normalizeDate(s) {
         </div>
         <div id="modalSplit"></div>
         <button id="saveSplitBtn" class="btn btn-primary btn-lift" style="margin-top:16px;font-size:16px">儲存</button>
+    </div>
+</div>
+
+<div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-box confirm-box">
+        <h3 id="confirmTitle"></h3>
+        <p id="confirmMsg"></p>
+        <div class="confirm-actions">
+            <button id="confirmNo" class="btn">取消</button>
+            <button id="confirmYes" class="btn btn-lift"></button>
+        </div>
     </div>
 </div>
 
@@ -1358,8 +1762,25 @@ function normalizeDate(s) {
      "items": "主要商品翻成繁體中文，用、分隔",
      "category": "food|convenience|drugstore|shopping|transport|ticket|hotel|other 擇一",
      "isTaxFree": true 或 false（有免稅 Tax Free 標示）,
-     "paymentMethod": "card|cash|unknown"}
-    付款判斷：出現 クレジット、カード、VISA、JCB、Master 等為 card；出現 お預り、現金、お釣り 為 cash；看不出來填 unknown。`;
+     "paymentMethod": "card|cash|unknown",
+     "date": "收據上的消費日期 YYYY-MM-DD",
+     "time": "收據上的時間 HH:mm，沒有就填空字串"}
+    付款判斷：出現 クレジット、カード、VISA、JCB、Master 等為 card；出現 お預り、現金、お釣り 為 cash；看不出來填 unknown。
+    日期判斷：「令和8年」是 2026 年（令和年＋2018）；「26/12/11」是 2026-12-11；找不到日期就填空字串，不要猜。`;
+
+    // 檢查 AI 讀到的收據日期：格式正確、不是未來、也不超過一年前，才採用
+    function checkReceiptDate(s) {
+        const m = String(s || '').match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+        if (!m) return '';
+        const [y, mo, d] = [+m[1], +m[2], +m[3]];
+        const dt = new Date(y, mo - 1, d);
+        if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+        const iso = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+        const yearAgo = new Date(); yearAgo.setDate(yearAgo.getDate() - 366);
+        return dt <= tomorrow && dt >= yearAgo ? iso : '';
+    }
+    let receiptTime = ''; // 收據上的時間，新增時使用
 
     // ───── 儲存 ─────
     function load(key, fallback) {
@@ -1409,6 +1830,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
     dateInput.value = todayStr();
+    dateInput.addEventListener('change', () => { receiptTime = ''; dateInput.classList.remove('ai-filled'); });
 
     let toastTimer;
     function showToast(msg, ms = 2500) {
@@ -1417,6 +1839,35 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         toast.classList.add('show');
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => toast.classList.remove('show'), ms);
+    }
+
+    // 自己畫的確認視窗：LINE 等 App 內建瀏覽器會擋掉瀏覽器內建的確認框，按了沒反應
+    function askConfirm({ title, message = '', ok = '確定', danger = false }) {
+        const modal = $('confirmModal'), yes = $('confirmYes'), no = $('confirmNo');
+        $('confirmTitle').textContent = title;
+        $('confirmMsg').textContent = message;
+        yes.textContent = ok;
+        yes.classList.toggle('danger', danger);
+        modal.classList.remove('hidden');
+        no.focus();
+        return new Promise(resolve => {
+            const done = result => {
+                modal.classList.add('hidden');
+                yes.removeEventListener('click', onYes);
+                no.removeEventListener('click', onNo);
+                modal.removeEventListener('click', onBackdrop);
+                document.removeEventListener('keydown', onKey);
+                resolve(result);
+            };
+            const onYes = () => done(true);
+            const onNo = () => done(false);
+            const onBackdrop = e => { if (e.target === modal) done(false); };
+            const onKey = e => { if (e.key === 'Escape') done(false); };
+            yes.addEventListener('click', onYes);
+            no.addEventListener('click', onNo);
+            modal.addEventListener('click', onBackdrop);
+            document.addEventListener('keydown', onKey);
+        });
     }
 
     async function copyToClipboard(text) {
@@ -1614,8 +2065,18 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             if (typeof result.isTaxFree === 'boolean') taxFreeCheckbox.checked = result.isTaxFree;
             if (PAYMENTS[result.paymentMethod]) setPayment(result.paymentMethod);
 
+            const receiptDate = checkReceiptDate(result.date);
+            receiptTime = receiptDate && /^\d{1,2}:\d{2}$/.test(String(result.time || '').trim()) ? String(result.time).trim() : '';
+            if (receiptDate) {
+                dateInput.value = receiptDate;
+                dateInput.classList.add('ai-filled');
+            } else {
+                dateInput.value = todayStr();
+            }
+
             setStatus('辨識完成', 'ok');
-            showToast(amount ? 'AI 已帶入收據資料，確認後按「記下這一筆」' : '看不出總金額，請手動輸入');
+            const dateNote = receiptDate ? `日期 ${receiptDate.slice(5).replace('-', '/')}` : (result.date ? '收據日期看起來不對，先用今天' : '沒看到日期，先用今天');
+            showToast(amount ? `AI 已帶入收據資料（${dateNote}），確認後按「記下這一筆」` : '看不出總金額，請手動輸入', 3500);
         } catch (err) {
             console.error(err);
             const reason = err.message === 'Failed to fetch' || err.message === 'Load failed'
@@ -1847,6 +2308,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         formSplit = newSplitState();
         renderSplitForm();
         renderRecords();
+        pushSettings();
         if (members.length === 1) showToast('再加一位旅伴才會開始分帳');
     });
 
@@ -1976,7 +2438,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             id: Date.now(),
             date: new Date(rawDate + 'T00:00:00').toLocaleDateString('zh-TW'),
             rawDate,
-            time: now.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+            time: receiptTime || now.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
             category: categoryKey,
             categoryName: CATEGORIES[categoryKey]?.name || '其他費用',
             taxFree: taxFreeCheckbox.checked,
@@ -1998,6 +2460,8 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         taxFreeCheckbox.checked = false;
         dateInput.value = todayStr();
         formSplit = newSplitState();
+        receiptTime = '';
+        dateInput.classList.remove('ai-filled');
         updateTwdPreview();
         renderSplitForm();
     });
@@ -2134,7 +2598,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
     });
 
     async function deleteRecord(rec) {
-        if (!confirm(`刪除「${rec.item}」¥${fmt(rec.jpy)}？`)) return;
+        if (!await askConfirm({ title: '刪除這筆？', message: `${rec.item}・¥${fmt(rec.jpy)}`, ok: '刪除', danger: true })) return;
         records = records.filter(r => r !== rec);
         deletedIds.add(String(rec.id));
         save('deleted_ids', [...deletedIds]);
@@ -2186,6 +2650,15 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         };
     }
 
+    // 旅伴名單和新旅程日期也存到 Apps Script，LINE 分帳／結算會用到
+    function gasSettings() {
+        return { members, ...(tripStart ? { tripStart } : {}) };
+    }
+    function pushSettings() {
+        if (!gasUrl) return;
+        postToGas({ action: 'settings', ...gasSettings() }).catch(err => console.warn('設定同步失敗', err));
+    }
+
     async function syncToGas(list, btn) {
         if (!requireGas()) return;
         if (!list.length) {
@@ -2194,7 +2667,7 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
         }
         setBusy(btn, true);
         try {
-            await postToGas({ records: list.map(toPayload) });
+            await postToGas({ records: list.map(toPayload), ...gasSettings() });
             list.forEach(r => { r.synced = true; });
             saveAndRender();
             showToast(`已同步 ${list.length} 筆到試算表`);
@@ -2221,25 +2694,52 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
             const data = await res.json();
             if (data.result !== 'success') throw new Error(data.error || '讀取失敗');
 
-            const have = new Set(records.map(r => String(r.id)));
-            const fresh = (data.records || [])
-                .filter(r => !have.has(String(r.id)) && !deletedIds.has(String(r.id)))
-            .filter(r => !tripStart || (r.rawDate || '') >= tripStart)
-                .map(r => {
-                    const rec = { ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true };
-                    const amts = {};
-                    (r.splitWith || []).forEach(s => {
-                        const m = String(s).match(/^(.+?)\s*[¥￥]\s*([\d,]+)$/);
-                        if (m) amts[m[1].trim()] = toInt(m[2]);
-                    });
-                    if (Object.keys(amts).length) { rec.splitAmounts = amts; rec.splitWith = Object.keys(amts); }
-                    return rec;
-                });
+            // 網頁還沒設旅伴、LINE 那邊有的話就帶過來
+            if (!splitOn() && Array.isArray(data.members) && data.members.length >= 2) {
+                members = data.members;
+                membersInput.value = members.join(', ');
+                save('split_members', members);
+                formSplit = newSplitState();
+                renderSplitForm();
+            }
 
-            if (fresh.length) {
+            const fromServer = r => {
+                const rec = { ...r, jpy: toInt(r.jpy), twd: toInt(r.twd), source: 'LINE', synced: true };
+                const amts = {};
+                (r.splitWith || []).forEach(s => {
+                    const m = String(s).match(/^(.+?)\s*[¥￥]\s*([\d,]+)$/);
+                    if (m) amts[m[1].trim()] = toInt(m[2]);
+                });
+                if (Object.keys(amts).length) { rec.splitAmounts = amts; rec.splitWith = Object.keys(amts); }
+                else delete rec.splitAmounts;
+                return rec;
+            };
+
+            const have = new Set(records.map(r => String(r.id)));
+            const list = (data.records || []).filter(r => !tripStart || (r.rawDate || '') >= tripStart);
+            const fresh = list
+                .filter(r => !have.has(String(r.id)) && !deletedIds.has(String(r.id)))
+                .map(fromServer);
+
+            // 已經載入過、但在 LINE 上後來才分帳的紀錄：網頁沒改過的話就更新
+            let updated = 0;
+            list.filter(r => have.has(String(r.id))).forEach(r => {
+                const local = findRec(r.id);
+                if (!local || local.source !== 'LINE' || !local.synced) return;
+                const s = fromServer(r);
+                const before = JSON.stringify([local.payer || '', local.splitWith || [], local.splitAmounts || null]);
+                const after = JSON.stringify([s.payer || '', s.splitWith || [], s.splitAmounts || null]);
+                if (before === after) return;
+                local.payer = s.payer;
+                local.splitWith = s.splitWith;
+                if (s.splitAmounts) local.splitAmounts = s.splitAmounts; else delete local.splitAmounts;
+                updated++;
+            });
+
+            if (fresh.length || updated) {
                 records = [...fresh, ...records].sort((a, b) => (b.rawDate || '').localeCompare(a.rawDate || ''));
                 saveAndRender();
-                showToast(`載入了 ${fresh.length} 筆 LINE 紀錄`);
+                showToast([fresh.length && `載入了 ${fresh.length} 筆 LINE 紀錄`, updated && `更新了 ${updated} 筆分帳`].filter(Boolean).join('，'));
             } else if (!silent) {
                 showToast('LINE 沒有新的紀錄');
             }
@@ -2270,22 +2770,23 @@ let tripStart = localStorage.getItem('trip_start') || ''; // 開始新旅程的�
     });
 
     // ───── 開始新旅程 ─────
-$('newTripBtn').addEventListener('click', () => {
+$('newTripBtn').addEventListener('click', async () => {
     if (!records.length) {
         showToast('明細已經是空的了');
         return;
     }
     const unsynced = records.filter(r => !r.synced).length;
     const msg = unsynced
-        ? `還有 ${unsynced} 筆沒同步到試算表，清除後就找不回來了。\n\n確定要清除全部 ${records.length} 筆，開始新旅程嗎？`
-        : `確定要清除全部 ${records.length} 筆，開始新旅程嗎？\n\n試算表裡的資料會保留，不會被刪除。`;
-    if (!confirm(msg)) return;
+        ? `還有 ${unsynced} 筆沒同步到試算表，清除後就找不回來了。建議先按「同步」。`
+        : '試算表裡的資料會保留，不會被刪除。';
+    if (!await askConfirm({ title: `清除全部 ${records.length} 筆，開始新旅程？`, message: msg, ok: '清除', danger: true })) return;
 
     // 舊旅程的紀錄記成已處理，之後不會再從 LINE 載入回來
     records.forEach(r => deletedIds.add(String(r.id)));
     save('deleted_ids', [...deletedIds]);
     tripStart = todayStr();
     localStorage.setItem('trip_start', tripStart);
+    pushSettings();
 
     records = [];
     filterCategorySelect.value = 'all';
